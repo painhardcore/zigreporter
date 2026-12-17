@@ -50,6 +50,11 @@ func (v *Version) UnmarshalJSON(data []byte) error {
 			continue
 		}
 
+		// Platforms are objects; ignore any other field upstream adds (e.g. "buildDocs").
+		if len(value) == 0 || value[0] != '{' {
+			continue
+		}
+
 		var platform Platform
 		if err := json.Unmarshal(value, &platform); err != nil {
 			return err

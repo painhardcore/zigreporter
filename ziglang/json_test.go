@@ -51,3 +51,11 @@ func BenchmarkUnmarshalVersions(b *testing.B) {
 		}
 	}
 }
+
+func TestVersionIgnoresUnknownScalarFields(t *testing.T) {
+	var v Version
+	err := json.Unmarshal([]byte(`{"version":"1","buildDocs":"https://x/build.html","x86_64-linux":{"tarball":"t","shasum":"s","size":"1"}}`), &v)
+	assert.NoError(t, err)
+	assert.Equal(t, "1", v.Version)
+	assert.Len(t, v.Platforms, 1)
+}

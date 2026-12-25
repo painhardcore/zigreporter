@@ -32,10 +32,8 @@ var feeds = map[string]FeedConfig{
 	"https://ziglang.org/devlog/index.xml": {Template: "🆕 Devlog: [%s](%s)", Fields: []string{"Title", "Link"}},
 }
 
-// sendFunc posts a message to the chat.
 type sendFunc func(text string, disablePreview bool) error
 
-// getLastItem returns the last processed item, or "" if nothing was processed yet.
 func getLastItem(url string) (string, error) {
 	data, err := os.ReadFile("last" + string(os.PathSeparator) + getFileName(url))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -73,8 +71,6 @@ func sendMessage(botToken string, chatID int64, text string, disablePreview bool
 	return nil
 }
 
-// processFeed sends the feed items that are newer than the last processed one, oldest first.
-// Progress is saved after every message, so a failure never repeats what was already sent.
 func processFeed(fp *gofeed.Parser, url string, feedConfig FeedConfig, send sendFunc) error {
 	feed, err := fp.ParseURL(url)
 	if err != nil {
@@ -91,19 +87,18 @@ func processFeed(fp *gofeed.Parser, url string, feedConfig FeedConfig, send send
 	}
 
 	// Items are ordered newest first, so everything before the last processed one is new.
-	newItems := slices.IndexFunc(feed.Items, func(item *gofeed.Item) bool { return item.GUID == lastItem })
-	if newItems == 0 {
+	newCount := slices.IndexFunc(feed.Items, func(item *gofeed.Item) bool { return item.GUID == lastItem })
+	if newCount == 0 {
 		fmt.Printf("No new item found in feed %s\n", url)
 		return nil
 	}
-	if newItems < 0 {
-		// First run, or the item left the feed (the devlog appears to start over every year).
-		// Send only the newest item to avoid flooding the chat with old ones.
+	if newCount < 0 {
+		// First run, or the item left the feed (the devlog starts over every year).
 		fmt.Printf("Last item %q is not in feed %s, sending only the newest\n", lastItem, url)
-		newItems = 1
+		newCount = 1
 	}
 
-	for _, item := range slices.Backward(feed.Items[:newItems]) {
+	for _, item := range slices.Backward(feed.Items[:newCount]) {
 		message := fmt.Sprintf(feedConfig.Template, getFieldValues(item, feedConfig.Fields)...)
 		if err := send(message, false); err != nil {
 			return err
@@ -146,7 +141,6 @@ func processDevZigVersions(send sendFunc) error {
 	return announceVersion(latestVersion, send)
 }
 
-// announceVersion sends the version if it is newer than the stored one.
 // The published index sometimes briefly goes back to an older build.
 func announceVersion(latestVersion string, send sendFunc) error {
 	lastStoredVersion, err := getLastItem(ziglang.ZigLangVerionsURL)
@@ -192,7 +186,6 @@ func main() {
 	}
 	fp := gofeed.NewParser()
 
-	// A failing source must not stop the others.
 	failed := false
 	for url, feedConfig := range feeds {
 		if err := processFeed(fp, url, feedConfig, send); err != nil {

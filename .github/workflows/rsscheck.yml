@@ -25,8 +25,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
 
-      # Save progress even if a source failed, otherwise sent items are posted again.
-      - uses: stefanzweifel/git-auto-commit-action@v7
+      - name: Save progress even if a source failed
+        uses: stefanzweifel/git-auto-commit-action@v7
         if: always()
         with:
           commit_user_name: painhardcore # defaults to "github-actions[bot]"

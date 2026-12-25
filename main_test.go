@@ -77,7 +77,8 @@ func TestGetFieldValues(t *testing.T) {
 	}
 }
 
-// fakeChat records sent messages and fails once failAfter messages were accepted.
+const neverFail = -1
+
 type fakeChat struct {
 	sent      []string
 	failAfter int
@@ -99,7 +100,6 @@ func useTempState(t *testing.T) {
 	}
 }
 
-// serveFeed serves an RSS feed with the given GUIDs, newest first.
 func serveFeed(t *testing.T, guids ...string) string {
 	t.Helper()
 	var items strings.Builder
@@ -123,10 +123,10 @@ func TestProcessFeed(t *testing.T) {
 		wantLast  string
 		wantErr   bool
 	}{
-		{name: "sends new items oldest first", last: "a", failAfter: 9, wantSent: []string{"b", "c"}, wantLast: "c"},
-		{name: "nothing new", last: "c", failAfter: 9, wantLast: "c"},
+		{name: "sends new items oldest first", last: "a", failAfter: neverFail, wantSent: []string{"b", "c"}, wantLast: "c"},
+		{name: "nothing new", last: "c", failAfter: neverFail, wantLast: "c"},
 		{name: "keeps progress when sending fails", last: "a", failAfter: 1, wantSent: []string{"b"}, wantLast: "b", wantErr: true},
-		{name: "last item gone from feed sends the newest", last: "gone", failAfter: 9, wantSent: []string{"c"}, wantLast: "c"},
+		{name: "last item gone from feed sends the newest", last: "gone", failAfter: neverFail, wantSent: []string{"c"}, wantLast: "c"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -181,7 +181,7 @@ func TestAnnounceVersion(t *testing.T) {
 			if err := setLastItem(ziglang.ZigLangVerionsURL, tt.last); err != nil {
 				t.Fatal(err)
 			}
-			chat := &fakeChat{failAfter: 9}
+			chat := &fakeChat{failAfter: neverFail}
 
 			if err := announceVersion(tt.latest, chat.send); err != nil {
 				t.Fatal(err)

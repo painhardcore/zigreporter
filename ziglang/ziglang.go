@@ -29,7 +29,6 @@ func GetLatestMasteVersion() (string, error) {
 	return decodeMasterVersion(resp.Body)
 }
 
-// decodeMasterVersion reads only master.version, so upstream changes to other fields can't break it.
 func decodeMasterVersion(r io.Reader) (string, error) {
 	var index struct {
 		Master struct {

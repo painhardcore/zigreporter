@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"log"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -26,23 +28,26 @@ const (
 
 // RSS feeds and their message format
 var feeds = map[string]FeedConfig{
-	"https://ziglang.org/news/index.xml":       {Template: "Ziglang News 📰:\n*%s*\n [read](%s)", Fields: []string{"Title", "Link"}},
-	"https://github.com/ziglang/zig/tags.atom": {Template: "🚀 New Zig release: *%s*\n\n[Link to release](%s)", Fields: []string{"Title", "Link"}},
-	"https://ziglang.org/devlog/index.xml":     {Template: "🆕 Devlog: [%s](%s)", Fields: []string{"Title", "Link"}},
+	"https://ziglang.org/news/index.xml":   {Template: "Ziglang News 📰:\n*%s*\n [read](%s)", Fields: []string{"Title", "Link"}},
+	"https://ziglang.org/devlog/index.xml": {Template: "🆕 Devlog: [%s](%s)", Fields: []string{"Title", "Link"}},
 }
 
-// Retrieve the last processed item from the file
-func getLastItem(url string) string {
+type sendFunc func(text string, disablePreview bool) error
+
+func getLastItem(url string) (string, error) {
 	data, err := os.ReadFile("last" + string(os.PathSeparator) + getFileName(url))
-	if err != nil {
-		return ""
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read last item: %w", err)
 	}
-	return string(data)
+	return string(data), nil
 }
 
 // Save the ID of the last processed item to the file
-func setLastItem(url string, lastItem string) {
-	_ = os.WriteFile("last"+string(os.PathSeparator)+getFileName(url), []byte(lastItem), 0o644)
+func setLastItem(url string, lastItem string) error {
+	if err := os.WriteFile("last"+string(os.PathSeparator)+getFileName(url), []byte(lastItem), 0o644); err != nil {
+		return fmt.Errorf("save last item: %w", err)
+	}
+	return nil
 }
 
 // Generate a file name based on the feed URL
@@ -52,58 +57,57 @@ func getFileName(url string) string {
 }
 
 // Send a message to a Telegram chat
-func sendMessage(botToken string, chatID int64, text string, disablePreview bool) {
+func sendMessage(botToken string, chatID int64, text string, disablePreview bool) error {
 	bot, err := tgbotapi.NewBotAPI(botToken)
 	if err != nil {
-		log.Printf("Losing message: %s", text)
-		log.Fatalf("Error creating bot: %s", err)
+		return fmt.Errorf("create bot: %w", err)
 	}
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "Markdown"
 	msg.DisableWebPagePreview = disablePreview
-	_, err = bot.Send(msg)
-	if err != nil {
-		log.Fatalf("Error sending message: %s", err)
+	if _, err := bot.Send(msg); err != nil {
+		return fmt.Errorf("send message %q: %w", text, err)
 	}
+	return nil
 }
 
-// Process a feed: fetch the latest item and send it to the Telegram chat if it's new
-func processFeed(fp *gofeed.Parser, url string, feedConfig FeedConfig, botToken string) {
-	feed, _ := fp.ParseURL(url)
-
+func processFeed(fp *gofeed.Parser, url string, feedConfig FeedConfig, send sendFunc) error {
+	feed, err := fp.ParseURL(url)
+	if err != nil {
+		return fmt.Errorf("fetch feed: %w", err)
+	}
 	if len(feed.Items) == 0 {
 		fmt.Printf("Feed %s is empty.\n", url)
-		return
+		return nil
 	}
 
-	latestItem := feed.Items[0]
-	lastItem := getLastItem(url)
+	lastItem, err := getLastItem(url)
+	if err != nil {
+		return err
+	}
 
-	if strings.Compare(lastItem, latestItem.GUID) == 0 {
+	// Items are ordered newest first, so everything before the last processed one is new.
+	newCount := slices.IndexFunc(feed.Items, func(item *gofeed.Item) bool { return item.GUID == lastItem })
+	if newCount == 0 {
 		fmt.Printf("No new item found in feed %s\n", url)
-		return
+		return nil
+	}
+	if newCount < 0 {
+		// First run, or the item left the feed (the devlog starts over every year).
+		fmt.Printf("Last item %q is not in feed %s, sending only the newest\n", lastItem, url)
+		newCount = 1
 	}
 
-	fmt.Printf("New items found in feed: %s\n", url)
-	found := false
-	if lastItem == "" {
-		fmt.Printf("No last item - starting from the start\n")
-		found = true
-	}
-	// Iterate over the items in reverse order to send the oldest first
-	for i := len(feed.Items) - 1; i >= 0; i-- {
-		if strings.Compare(lastItem, feed.Items[i].GUID) == 0 {
-			found = true
-			continue
+	for _, item := range slices.Backward(feed.Items[:newCount]) {
+		message := fmt.Sprintf(feedConfig.Template, getFieldValues(item, feedConfig.Fields)...)
+		if err := send(message, false); err != nil {
+			return err
 		}
-		if found {
-			fieldValues := getFieldValues(feed.Items[i], feedConfig.Fields)
-			message := fmt.Sprintf(feedConfig.Template, fieldValues...)
-			sendMessage(botToken, ChatID, message, false)
+		if err := setLastItem(url, item.GUID); err != nil {
+			return err
 		}
 	}
-	// Save the latest item to the file
-	setLastItem(url, latestItem.GUID)
+	return nil
 }
 
 // getFieldValues retrieves the values of the specified fields from a feed item.
@@ -129,28 +133,29 @@ func escapeMarkdown(text string) string {
 	return text
 }
 
-type ZigVersion struct {
-	Master struct {
-		Version string `json:"version"`
-	} `json:"master"`
-}
-
-func processDevZigVersions(botToken string) {
+func processDevZigVersions(send sendFunc) error {
 	latestVersion, err := ziglang.GetLatestMasteVersion()
 	if err != nil {
-		log.Fatalf("Error getting latest version: %s", err)
+		return err
+	}
+	return announceVersion(latestVersion, send)
+}
+
+// The published index sometimes briefly goes back to an older build.
+func announceVersion(latestVersion string, send sendFunc) error {
+	lastStoredVersion, err := getLastItem(ziglang.ZigLangVerionsURL)
+	if err != nil {
+		return err
+	}
+	if !ziglang.IsNewer(latestVersion, lastStoredVersion) {
+		fmt.Printf("Version %s is not newer than %s\n", latestVersion, lastStoredVersion)
+		return nil
 	}
 
-	lastStoredVersion := getLastItem(ziglang.ZigLangVerionsURL)
-
-	if strings.Compare(lastStoredVersion, latestVersion) == 0 {
-		fmt.Printf("No new version found in feed %s\n", ziglang.ZigLangVerionsURL)
-		return
+	if err := send(generateMessage(latestVersion, lastStoredVersion), true); err != nil {
+		return err
 	}
-
-	message := generateMessage(latestVersion, lastStoredVersion)
-	sendMessage(botToken, ChatID, message, true)
-	setLastItem(ziglang.ZigLangVerionsURL, latestVersion)
+	return setLastItem(ziglang.ZigLangVerionsURL, latestVersion)
 }
 
 func generateMessage(latestVersion, lastVersion string) string {
@@ -176,10 +181,23 @@ func main() {
 		os.Exit(1)
 	}
 
+	send := func(text string, disablePreview bool) error {
+		return sendMessage(botToken, ChatID, text, disablePreview)
+	}
 	fp := gofeed.NewParser()
 
+	failed := false
 	for url, feedConfig := range feeds {
-		processFeed(fp, url, feedConfig, botToken)
+		if err := processFeed(fp, url, feedConfig, send); err != nil {
+			log.Printf("Error processing %s: %s", url, err)
+			failed = true
+		}
 	}
-	processDevZigVersions(botToken)
+	if err := processDevZigVersions(send); err != nil {
+		log.Printf("Error processing dev versions: %s", err)
+		failed = true
+	}
+	if failed {
+		os.Exit(1)
+	}
 }

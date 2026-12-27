@@ -5,7 +5,7 @@ This repository contains a Go application designed to fetch RSS feeds and relay 
 ## Features
 
 - Fetches Ziglang news from the official Zig website's RSS feed.
-- Notifies about new Zig releases by probing tags from GitHub's Atom feed.
+- Fetches the Zig devlog from the official website's RSS feed.
 - Obtains development versions in a JSON format from Zig's official site.
 - Sends the aggregated data in a well-structured message to a Telegram chat.
 - Ensures no duplicate notifications by remembering the last fetched item.
